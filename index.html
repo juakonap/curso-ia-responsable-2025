@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sociograma Académico Interactivo</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow: hidden; /* Evita el scroll de la página */
+        }
+        .tooltip {
+            position: absolute;
+            text-align: left;
+            padding: 12px;
+            font-size: 14px;
+            background: #ffffff; /* bg-white */
+            color: #1f2937; /* text-gray-800 */
+            border: 1px solid #d1d5db; /* border-gray-300 */
+            border-radius: 8px;
+            pointer-events: none; /* El tooltip no debe interferir con el mouse */
+            opacity: 0;
+            transition: opacity 0.2s;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            max-width: 300px;
+            z-index: 20;
+        }
+        .tooltip-title {
+            font-weight: bold;
+            font-size: 16px;
+            margin-bottom: 8px;
+            color: #2563eb; /* text-blue-600 */
+        }
+        .tooltip-content b {
+            color: #4b5563; /* text-gray-600 */
+        }
+        .node {
+            cursor: pointer;
+            stroke: #374151; /* gray-700 */
+            stroke-width: 1.5px;
+        }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+</head>
+<body class="bg-gray-100 text-gray-800">
+
+    <!-- Contenedor principal -->
+    <div id="graph-container" class="relative w-screen h-screen">
+        <!-- Título -->
+        <div class="absolute top-4 left-4 md:left-6 z-10 p-4 bg-white bg-opacity-80 backdrop-blur-sm rounded-lg shadow-lg">
+            <h1 class="text-xl md:text-2xl font-bold text-blue-600">Composición de Alumnos - Diplomado en IA para la Dirección Estratégica</h1>
+            <p class="text-sm text-gray-600 mt-1">Pasa el mouse sobre un nodo para ver detalles.</p>
+        </div>
+
+        <!-- Leyenda -->
+        <div class="absolute bottom-4 right-4 md:right-6 z-10 p-3 bg-white bg-opacity-80 backdrop-blur-sm rounded-lg shadow-lg">
+            <div id="legend-links">
+                 <h3 class="text-sm font-semibold mb-2 text-gray-700">Tipo de Conexión</h3>
+            </div>
+        </div>
+        
+        <!-- Tooltip para mostrar información del nodo -->
+        <div id="tooltip" class="tooltip"></div>
+    </div>
+
+    <script>
+        // --- 1. DATOS ---
+        const csvData = `Edad,Estudio Pregrado,Estudio Postgrado,Lugar de Trabajo,Cargo,Industria
+40,Ingeniería,No,COOPEUCH,ADMINISTRATIVO,Financiera
+35,Ingeniería,No,IP AIEP,JEFE DE AREA,Educación
+41,Otro,Si,ICB FOOD SERVICE,JEFE DE AREA,Alimentos
+41,Administración y Finanzas,No,BANCO BCI,ADMINISTRATIVO,Financiera
+42,Administración y Finanzas,Si,INDEPENDIENTE,PRODUCTOR,Otro
+44,Otro,No,ZURICH SANTANDER,JEFE DE AREA,Financiera
+51,Administración y Finanzas,No,CONSULTOR INDEPENDIENTE,ESPECIALISTA,Otro
+46,Ciencias Sociales,Si,STARBUCKS,GERENTE,Alimentos
+30,Ingeniería,No,ARCOPRIME,ADMINISTRATIVO,Retail
+36,Ingeniería,No,COOPEUCH,ADMINISTRATIVO,Financiera
+57,Ciencias Sociales,No,COOPEUCH,SUB GERENTE,Financiera
+53,Otro,No,BANCO DE CHILE,ENCARGADO,Financiera
+51,Ingeniería,No,COOPEUCH,GERENTE,Financiera
+56,Ingeniería,No,COSAPI,GERENTE,Energía
+46,Ingeniería,Si,FUTURIALAB,CONSULTOR,Otro`;
+
+        // --- 2. PREPARACIÓN DE DATOS ---
+        const data = d3.csvParse(csvData, (d, i) => ({
+            id: i,
+            edad: +d.Edad,
+            hasPostgrado: d['Estudio Postgrado'].toLowerCase() === 'si',
+            ...d
+        }));
+
+        const links = [];
+        const createLinks = (groupingKey, type) => {
+            const groups = d3.group(data, d => d[groupingKey]);
+            groups.forEach(group => {
+                if (group.length > 1) {
+                    for (let i = 0; i < group.length; i++) {
+                        for (let j = i + 1; j < group.length; j++) {
+                            links.push({
+                                source: group[i].id,
+                                target: group[j].id,
+                                type: type
+                            });
+                        }
+                    }
+                }
+            });
+        };
+        
+        createLinks('Estudio Pregrado', 'pregrado');
+        createLinks('Cargo', 'cargo');
+        createLinks('Industria', 'industria');
+
+        const nodes = data;
+
+        // --- 3. CONFIGURACIÓN DEL GRÁFICO Y ESCALAS ---
+        const container = document.getElementById('graph-container');
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+
+        // Escala de color para Lugar de Trabajo
+        const workplaces = [...new Set(nodes.map(d => d['Lugar de Trabajo']))].sort();
+        const colorScale = d3.scaleOrdinal(d3.schemeTableau10).domain(workplaces);
+
+        // Escala de tamaño para Edad
+        const ageDomain = [30, 60]; // Rango fijo como solicitado
+        const sizeScale = d3.scaleSqrt().domain(ageDomain).range([300, 2000]); // Área en píxeles
+
+        // Escala de forma para Postgrado
+        const shapeScale = d3.scaleOrdinal()
+            .domain([false, true]) // No, Si
+            .range([d3.symbolCircle, d3.symbolSquare]);
+
+        const svg = d3.select(container)
+            .append("svg")
+            .attr("width", width)
+            .attr("height", height)
+            .attr("viewBox", [0, 0, width, height])
+            .call(d3.zoom().on("zoom", (event) => g.attr("transform", event.transform)));
+
+        const g = svg.append("g");
+
+        // --- 4. SIMULACIÓN DE FUERZAS ---
+        const simulation = d3.forceSimulation(nodes)
+            .force("link", d3.forceLink(links).id(d => d.id).distance(120).strength(0.3))
+            .force("charge", d3.forceManyBody().strength(-500))
+            .force("center", d3.forceCenter(width / 2, height / 2).strength(1))
+            .force("collide", d3.forceCollide().radius(d => Math.sqrt(sizeScale(d.edad) / Math.PI) + 10).strength(0.9))
+            .on("tick", ticked);
+
+        // --- 5. RENDERIZADO DE ELEMENTOS ---
+        const link = g.append("g")
+            .selectAll("line")
+            .data(links)
+            .join("line")
+            .attr("stroke", d => {
+                if (d.type === 'pregrado') return '#000000'; // Negro
+                if (d.type === 'cargo') return '#808080'; // Gris
+                return '#add8e6'; // Azul suave
+            })
+            .attr("stroke-opacity", 0.8)
+            .attr("stroke-width", 2.5)
+            .attr("stroke-dasharray", d => {
+                if (d.type === 'cargo') return '5,5'; // Segmentada
+                if (d.type === 'industria') return '2,4'; // Punteada
+                return 'none'; // Sólida
+            });
+
+        const node = g.append("g")
+            .selectAll("path")
+            .data(nodes)
+            .join("path")
+            .attr("class", "node")
+            .attr("d", d => d3.symbol().type(shapeScale(d.hasPostgrado)).size(sizeScale(d.edad))())
+            .attr("fill", d => colorScale(d['Lugar de Trabajo']))
+            .call(drag(simulation));
+            
+        const tooltip = d3.select("#tooltip");
+
+        node.on("mouseover", function(event, d) {
+            d3.select(this).transition().duration(150)
+              .attr("d", d3.symbol().type(shapeScale(d.hasPostgrado)).size(sizeScale(d.edad) * 1.5)());
+            
+            tooltip.transition().duration(200).style("opacity", .95);
+            tooltip.html(`
+                <div class="tooltip-title">Alumno #${d.id}</div>
+                <div class="tooltip-content">
+                    <b>Edad:</b> ${d.edad}<br>
+                    <b>Lugar de Trabajo:</b> ${d['Lugar de Trabajo']}<br>
+                    <b>Industria:</b> ${d.Industria}<br>
+                    <b>Cargo:</b> ${d.Cargo}<br>
+                    <b>Pregrado:</b> ${d['Estudio Pregrado']}<br>
+                    <b>Postgrado:</b> ${d['Estudio Postgrado']}
+                </div>
+            `)
+            .style("left", (event.pageX + 15) + "px")
+            .style("top", (event.pageY - 28) + "px");
+        })
+        .on("mouseout", function(event, d) {
+            d3.select(this).transition().duration(150)
+               .attr("d", d3.symbol().type(shapeScale(d.hasPostgrado)).size(sizeScale(d.edad))());
+            tooltip.transition().duration(500).style("opacity", 0);
+        });
+
+        function ticked() {
+            link
+                .attr("x1", d => d.source.x)
+                .attr("y1", d => d.source.y)
+                .attr("x2", d => d.target.x)
+                .attr("y2", d => d.target.y);
+            node.attr("transform", d => `translate(${d.x},${d.y})`);
+        }
+
+        // --- 6. FUNCIONALIDAD DE ARRASTRE ---
+        function drag(simulation) {
+            function dragstarted(event, d) {
+                if (!event.active) simulation.alphaTarget(0.3).restart();
+                d.fx = d.x; d.fy = d.y;
+            }
+            function dragged(event, d) {
+                d.fx = event.x; d.fy = event.y;
+            }
+            function dragended(event, d) {
+                if (!event.active) simulation.alphaTarget(0);
+                d.fx = null; d.fy = null;
+            }
+            return d3.drag().on("start", dragstarted).on("drag", dragged).on("end", dragended);
+        }
+
+        // --- 7. LEYENDA ---
+        const legendLinks = d3.select("#legend-links");
+        const legendSvg = legendLinks.append("svg").attr("height", 80).attr("width", 150);
+        
+        const linkTypes = [
+            { label: 'Mismo Pregrado', color: '#000000', dash: 'none' },
+            { label: 'Mismo Cargo', color: '#808080', dash: '5,5' },
+            { label: 'Misma Industria', color: '#add8e6', dash: '2,4' }
+        ];
+
+        linkTypes.forEach((type, i) => {
+            legendSvg.append("line")
+                .attr("x1", 5).attr("y1", 15 + i * 25)
+                .attr("x2", 35).attr("y2", 15 + i * 25)
+                .attr("stroke", type.color)
+                .attr("stroke-width", 3)
+                .attr("stroke-dasharray", type.dash);
+            
+            legendSvg.append("text")
+                .attr("x", 45)
+                .attr("y", 19 + i * 25)
+                .text(type.label)
+                .attr("class", "text-xs text-gray-600");
+        });
+
+        // --- 8. RESPONSIVIDAD ---
+        window.addEventListener('resize', () => {
+            const newWidth = container.clientWidth;
+            const newHeight = container.clientHeight;
+            svg.attr("width", newWidth).attr("height", newHeight).attr("viewBox", [0, 0, newWidth, newHeight]);
+            simulation.force("center", d3.forceCenter(newWidth / 2, newHeight / 2)).restart();
+        });
+    </script>
+</body>
+</html>
